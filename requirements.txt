@@ -1,0 +1,8 @@
+flask==3.0.0
+pandas==2.1.0
+scikit-learn==1.2.2
+plotly==5.18.0
+reportlab==4.0.7
+google-genai>=1.0.0
+python-dotenv>=1.0.0
+werkzeug>=3.0.0

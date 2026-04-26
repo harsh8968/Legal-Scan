@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Generate Legal Document - Legal Aid System{% endblock %}
+{% block content %}
+<div class="container mt-5 mb-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-8">
+            <!-- Header Card -->
+            <div class="card shadow-lg mb-4">
+                <div class="card-header bg-success text-white" style="padding: 25px;">
+                    <h2 class="mb-2">
+                        <i class="fas fa-file-pdf me-3"></i>Generate Legal Document
+                    </h2>
+                    <p class="lead mb-0">Create a First Information Report (FIR) document</p>
+                </div>
+
+                <div class="card-body" style="padding: 30px;">
+                    <!-- Information Alert -->
+                    <div class="alert alert-warning border-left border-4 border-warning mb-4">
+                        <h6 class="alert-heading mb-2">
+                            <i class="fas fa-exclamation-triangle me-2"></i>Important Note
+                        </h6>
+                        <p class="mb-0 small">
+                            This is a basic template for educational purposes. For official legal documents, consult a qualified lawyer or visit your local police station.
+                        </p>
+                    </div>
+
+                    <!-- Form -->
+                    <form method="POST" class="needs-validation">
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label for="complainant_name" class="form-label">
+                                    <strong>Complainant Name</strong>
+                                    <span class="text-danger">*</span>
+                                </label>
+                                <input type="text" class="form-control" id="complainant_name" name="complainant_name" required>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label for="police_station" class="form-label">
+                                    <strong>Police Station</strong>
+                                    <span class="text-danger">*</span>
+                                </label>
+                                <input type="text" class="form-control" id="police_station" name="police_station" required>
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="complainant_address" class="form-label">
+                                <strong>Complainant Address</strong>
+                                <span class="text-danger">*</span>
+                            </label>
+                            <textarea class="form-control" id="complainant_address" name="complainant_address" rows="3" required></textarea>
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="accused_name" class="form-label">
+                                <strong>Accused Name</strong>
+                                <span class="text-danger">*</span>
+                            </label>
+                            <input type="text" class="form-control" id="accused_name" name="accused_name" required>
+                        </div>
+
+                        <div class="mb-4">
+                            <label for="incident_details" class="form-label">
+                                <strong>Incident Details</strong>
+                                <span class="text-danger">*</span>
+                            </label>
+                            <textarea 
+                                class="form-control" 
+                                id="incident_details" 
+                                name="incident_details" 
+                                rows="6" 
+                                placeholder="Describe what happened, when, where, and any other relevant details..."
+                                required>
+                            </textarea>
+                        </div>
+
+                        <div class="d-grid">
+                            <button type="submit" class="btn btn-success btn-lg">
+                                <i class="fas fa-download me-2"></i>Generate FIR PDF
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
