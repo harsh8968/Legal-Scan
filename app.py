@@ -24,6 +24,9 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(BASE_DIR, "crime_model.pkl")
 DATA_PATH = os.path.join(BASE_DIR, "crime_dataset.csv")
 
+# On Vercel the filesystem is read-only except /tmp
+DB_PATH = "/tmp/database.db" if os.environ.get("VERCEL") else os.path.join(BASE_DIR, "database.db")
+
 # Gemini client
 gemini_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 
@@ -52,7 +55,7 @@ crime_types = sorted(df["Crime_Type"].unique().tolist())
 
 
 def init_db():
-    conn = sqlite3.connect(os.path.join(BASE_DIR, "database.db"))
+    conn = sqlite3.connect(DB_PATH)
     conn.execute("""CREATE TABLE IF NOT EXISTS users
                  (id INTEGER PRIMARY KEY AUTOINCREMENT,
                   username TEXT UNIQUE,
@@ -79,7 +82,7 @@ init_db()
 
 
 def get_db():
-    return sqlite3.connect(os.path.join(BASE_DIR, "database.db"))
+    return sqlite3.connect(DB_PATH)
 
 
 # ---------------------------------------------------------------------------

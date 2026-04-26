@@ -3,5 +3,6 @@ __pycache__/
 *.pyc
 *.pyo
 database.db
-*.pkl
 .DS_Store
+.vercel
+.env*.local
