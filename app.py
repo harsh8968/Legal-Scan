@@ -7,11 +7,15 @@ import plotly.express as px
 import plotly.utils
 import json
 import os
+import re
 from ipc_data import ipc_details, find_matching_crimes
 from io import StringIO, BytesIO
 from datetime import datetime
-from reportlab.pdfgen import canvas
-from reportlab.lib.pagesizes import letter
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, KeepTogether
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import inch
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_JUSTIFY
 from google import genai
 from dotenv import load_dotenv
 
@@ -397,60 +401,296 @@ def export_csv():
 # Document Generation
 # ---------------------------------------------------------------------------
 
+@app.route("/generate_fir_draft", methods=["POST"])
+def generate_fir_draft():
+    """AJAX endpoint: takes incident description → returns AI-structured FIR draft."""
+    if "user" not in session:
+        return jsonify({"error": "Not authenticated"}), 401
+
+    data = request.get_json(silent=True) or {}
+    incident_description = data.get("incident_description", "").strip()
+    location = data.get("location", "India").strip()
+
+    if not incident_description:
+        return jsonify({"error": "Incident description is required"}), 400
+
+    prompt = (
+        "You are an expert Indian legal document drafter specialising in FIR (First Information Report) "
+        "complaints under Indian Penal Code. Based on the incident description below, produce a structured "
+        "FIR draft in the formal language used by Indian police and courts.\n\n"
+        f"Incident Description: {incident_description}\n"
+        f"Location: {location}\n\n"
+        "Return a JSON object with EXACTLY these fields (no extra keys, no markdown):\n"
+        "{\n"
+        '  "fir_subject": "Brief subject line, e.g. Complaint regarding robbery and assault",\n'
+        '  "nature_of_offense": "One sentence classifying the offense category",\n'
+        '  "ipc_sections": [\n'
+        '    {"section": "302", "offense": "Murder", "punishment": "Death or life imprisonment"}\n'
+        "  ],\n"
+        '  "formatted_narrative": "Full formal FIR narrative in 3-4 paragraphs. '
+        'Start with: The complainant respectfully submits that... Use formal Indian legal language. '
+        'Include date, time, and place of incident as described.",\n'
+        '  "relief_sought": "Specific police action the complainant is requesting",\n'
+        '  "urgency": "HIGH or MEDIUM or LOW"\n'
+        "}\n\n"
+        "Include 2-4 most applicable IPC sections only. Return ONLY valid JSON."
+    )
+
+    try:
+        response = gemini_client.models.generate_content(
+            model="gemini-2.5-flash", contents=prompt
+        )
+        raw = response.text.strip()
+        # Strip markdown code fences if present
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+        draft = json.loads(raw)
+        return jsonify({"success": True, "draft": draft})
+    except json.JSONDecodeError:
+        # Fallback: return raw text as narrative
+        return jsonify({"success": True, "draft": {
+            "fir_subject": "Legal Complaint",
+            "nature_of_offense": "",
+            "ipc_sections": [],
+            "formatted_narrative": response.text,
+            "relief_sought": "Register FIR and take appropriate legal action.",
+            "urgency": "MEDIUM",
+        }})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+def _build_fir_pdf(buffer, form):
+    """Build a professional FIR PDF using reportlab platypus."""
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=(8.5 * inch, 11 * inch),
+        leftMargin=0.9 * inch,
+        rightMargin=0.9 * inch,
+        topMargin=0.7 * inch,
+        bottomMargin=0.8 * inch,
+    )
+
+    base = getSampleStyleSheet()
+    heading = ParagraphStyle("FIRHeading", parent=base["Normal"],
+                              fontSize=15, fontName="Helvetica-Bold",
+                              alignment=TA_CENTER, spaceAfter=4)
+    sub_heading = ParagraphStyle("FIRSub", parent=base["Normal"],
+                                 fontSize=10, fontName="Helvetica",
+                                 alignment=TA_CENTER, spaceAfter=10)
+    section_title = ParagraphStyle("SectionTitle", parent=base["Normal"],
+                                   fontSize=10, fontName="Helvetica-Bold",
+                                   spaceBefore=10, spaceAfter=4,
+                                   textColor=colors.HexColor("#1a3a5c"))
+    body = ParagraphStyle("Body", parent=base["Normal"],
+                          fontSize=9.5, fontName="Helvetica",
+                          leading=15, alignment=TA_JUSTIFY, spaceAfter=6)
+    label = ParagraphStyle("Label", parent=base["Normal"],
+                           fontSize=9, fontName="Helvetica-Bold", spaceAfter=2)
+    value = ParagraphStyle("Value", parent=base["Normal"],
+                           fontSize=9, fontName="Helvetica", spaceAfter=5)
+    small_note = ParagraphStyle("SmallNote", parent=base["Normal"],
+                                fontSize=8, fontName="Helvetica-Oblique",
+                                textColor=colors.grey, alignment=TA_CENTER)
+
+    def field_row(lbl, val):
+        return [
+            Paragraph(lbl, label),
+            Paragraph(val or "—", value),
+        ]
+
+    story = []
+
+    # ── Title block ──────────────────────────────────────────────────────────
+    story.append(Paragraph("FIRST INFORMATION REPORT", heading))
+    story.append(Paragraph("(Under Section 154 Cr.P.C.)", sub_heading))
+    story.append(HRFlowable(width="100%", thickness=2, color=colors.HexColor("#1a3a5c")))
+    story.append(Spacer(1, 8))
+
+    # ── Meta table: FIR No / Date / Police Station ────────────────────────
+    meta = Table(
+        [
+            [
+                Paragraph("<b>FIR No.:</b> _______________", body),
+                Paragraph(f"<b>Date:</b> {datetime.now().strftime('%d/%m/%Y')}", body),
+            ],
+            [
+                Paragraph(f"<b>Police Station:</b> {form.get('police_station', '')}",  body),
+                Paragraph(f"<b>State:</b> {form.get('state', '')}", body),
+            ],
+        ],
+        colWidths=[3.35 * inch, 3.35 * inch],
+    )
+    meta.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#1a3a5c")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef3f8")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story.append(meta)
+    story.append(Spacer(1, 8))
+
+    # Subject
+    subject = form.get("ai_subject") or "Legal Complaint"
+    story.append(Paragraph("SUBJECT", section_title))
+    story.append(Paragraph(subject, body))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+
+    # ── Complainant Details ───────────────────────────────────────────────
+    story.append(Paragraph("1. COMPLAINANT DETAILS", section_title))
+    comp_table = Table(
+        [
+            field_row("Full Name:", form.get("complainant_name")),
+            field_row("Address:", form.get("complainant_address")),
+            field_row("Phone:", form.get("complainant_phone")),
+        ],
+        colWidths=[1.4 * inch, 5.3 * inch],
+    )
+    comp_table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.append(comp_table)
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+
+    # ── Accused Details ───────────────────────────────────────────────────
+    story.append(Paragraph("2. ACCUSED DETAILS", section_title))
+    acc_table = Table(
+        [field_row("Name / Description:", form.get("accused_name") or "Unknown / Not identified")],
+        colWidths=[1.4 * inch, 5.3 * inch],
+    )
+    acc_table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.append(acc_table)
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+
+    # ── Incident Details ──────────────────────────────────────────────────
+    story.append(Paragraph("3. INCIDENT DETAILS", section_title))
+    inc_table = Table(
+        [
+            field_row("Date of Incident:", form.get("incident_date")),
+            field_row("Location:", form.get("incident_location")),
+            field_row("Nature of Offense:", form.get("ai_nature")),
+        ],
+        colWidths=[1.4 * inch, 5.3 * inch],
+    )
+    inc_table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.append(inc_table)
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+
+    # ── Narrative ─────────────────────────────────────────────────────────
+    story.append(Paragraph("4. PARTICULARS OF COMPLAINT", section_title))
+    narrative = form.get("ai_narrative", "").strip()
+    for para in narrative.split("\n"):
+        para = para.strip()
+        if para:
+            story.append(Paragraph(para, body))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+
+    # ── IPC Sections ──────────────────────────────────────────────────────
+    story.append(Paragraph("5. APPLICABLE IPC SECTIONS", section_title))
+    try:
+        ipc_list = json.loads(form.get("ai_ipc_sections", "[]"))
+    except Exception:
+        ipc_list = []
+
+    if ipc_list:
+        ipc_header = [
+            Paragraph("<b>Section</b>", label),
+            Paragraph("<b>Offense</b>", label),
+            Paragraph("<b>Punishment</b>", label),
+        ]
+        ipc_rows = [ipc_header] + [
+            [
+                Paragraph(f"IPC §{s.get('section', '')}", body),
+                Paragraph(s.get("offense", ""), body),
+                Paragraph(s.get("punishment", ""), body),
+            ]
+            for s in ipc_list
+        ]
+        ipc_table = Table(ipc_rows, colWidths=[1.0 * inch, 2.2 * inch, 3.5 * inch])
+        ipc_table.setStyle(TableStyle([
+            ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#1a3a5c")),
+            ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1a3a5c")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ]))
+        story.append(ipc_table)
+    else:
+        story.append(Paragraph("IPC sections to be determined by investigating officer.", body))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+
+    # ── Relief Sought ─────────────────────────────────────────────────────
+    story.append(Paragraph("6. RELIEF SOUGHT", section_title))
+    story.append(Paragraph(form.get("ai_relief") or "Register FIR and take appropriate legal action.", body))
+    story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+
+    # ── Declaration & Signature ───────────────────────────────────────────
+    story.append(Spacer(1, 6))
+    story.append(Paragraph("7. DECLARATION", section_title))
+    declaration = (
+        f"I, <b>{form.get('complainant_name', '______')}</b>, hereby declare that the information "
+        "given above is true and correct to the best of my knowledge and belief. I understand that "
+        "giving false information is a punishable offence under Section 182 of the Indian Penal Code."
+    )
+    story.append(Paragraph(declaration, body))
+    story.append(Spacer(1, 20))
+
+    sig_table = Table(
+        [[
+            Paragraph("_______________________________<br/>Signature of Complainant<br/>"
+                      f"Name: {form.get('complainant_name', '')}", body),
+            Paragraph(f"_______________________________<br/>Date: {datetime.now().strftime('%d/%m/%Y')}<br/>"
+                      "Place: ___________________", body),
+        ]],
+        colWidths=[3.35 * inch, 3.35 * inch],
+    )
+    story.append(sig_table)
+    story.append(Spacer(1, 10))
+    story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#1a3a5c")))
+    story.append(Spacer(1, 4))
+    story.append(Paragraph(
+        "This document was drafted with AI assistance via Legal Scan. "
+        "For official submission, please have this reviewed by a qualified advocate or visit your local police station.",
+        small_note,
+    ))
+
+    doc.build(story)
+
+
 @app.route("/generate_document", methods=["GET", "POST"])
 def generate_document():
     if "user" not in session:
         return redirect("/")
 
     if request.method == "POST":
-        complainant_name = request.form.get("complainant_name", "")
-        complainant_address = request.form.get("complainant_address", "")
-        incident_details = request.form.get("incident_details", "")
-        accused_name = request.form.get("accused_name", "")
-        police_station = request.form.get("police_station", "")
-
         buffer = BytesIO()
-        c = canvas.Canvas(buffer, pagesize=letter)
-        width, height = letter
-
-        c.setFont("Helvetica-Bold", 16)
-        c.drawString(150, height - 50, "FIRST INFORMATION REPORT (FIR)")
-
-        c.setFont("Helvetica", 12)
-        c.drawString(50, height - 100, f"Complainant Name: {complainant_name}")
-        c.drawString(50, height - 120, f"Address: {complainant_address}")
-        c.drawString(50, height - 160, "Incident Details:")
-
-        # Wrap long incident text across lines
-        words = incident_details.split()
-        line, y = "", height - 180
-        for word in words:
-            test = line + " " + word if line else word
-            if c.stringWidth(test, "Helvetica", 12) < (width - 100):
-                line = test
-            else:
-                c.drawString(50, y, line)
-                y -= 18
-                line = word
-        if line:
-            c.drawString(50, y, line)
-            y -= 18
-
-        c.drawString(50, y - 10, f"Accused Name: {accused_name}")
-        c.drawString(50, y - 30, f"Police Station: {police_station}")
-        c.drawString(50, y - 50, f"Date: {datetime.now().strftime('%Y-%m-%d')}")
-
-        c.save()
+        _build_fir_pdf(buffer, request.form)
         buffer.seek(0)
-
+        name = request.form.get("complainant_name", "complainant")
         return send_file(
             buffer,
             mimetype="application/pdf",
             as_attachment=True,
-            download_name=f"FIR_{complainant_name}_{datetime.now().strftime('%Y%m%d')}.pdf",
+            download_name=f"FIR_{name}_{datetime.now().strftime('%Y%m%d')}.pdf",
         )
 
-    return render_template("generate_document.html")
+    return render_template("generate_document.html", states=states)
 
 
 if __name__ == "__main__":
